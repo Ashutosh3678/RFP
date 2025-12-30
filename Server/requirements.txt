@@ -16,5 +16,6 @@ pypdf
 numpy
 fastapi
 uvicorn[standard]
+websockets
 psutil
 python-multipart

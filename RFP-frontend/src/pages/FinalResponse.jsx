@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { FileText, Download, ArrowLeft, FileCheck, CheckCircle, RefreshCw } from 'lucide-react';
-// import { mockRFPs } from '../utils/mockData';
-// import { parseProposalText, sampleBackendResponse } from '../utils/proposalParser';
 import styles from './FinalResponse.module.css';
 
 const FinalResponse = () => {
@@ -359,28 +357,9 @@ Confidence Score: ${Math.round(proposalData.technicalItems.reduce((acc, item) =>
                                 )}
                             </div>
                         ) : (
-                            <table className={styles.techTable}>
-                                <thead>
-                                    <tr>
-                                        <th>Item No.</th>
-                                        <th>Requirement</th>
-                                        <th>Proposed Solution</th>
-                                        <th>Specification</th>
-                                        <th>Confidence</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {rfp.requirements.map((req, i) => (
-                                        <tr key={i}>
-                                            <td className={styles.itemNo}>{i + 1}</td>
-                                            <td>{req.item}</td>
-                                            <td>OEM Equivalent Product</td>
-                                            <td>{req.spec}</td>
-                                            <td><span className={styles.confidenceBadge}>98%</span></td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                            <div className={styles.infoText}>
+                                <p>No technical data available yet. The RFP may still be processing.</p>
+                            </div>
                         )}
                         <h3>Compliance Statement</h3>
                         <p>
@@ -425,28 +404,11 @@ Confidence Score: ${Math.round(proposalData.technicalItems.reduce((acc, item) =>
                                         ))}
                                     </>
                                 ) : (
-                                    <>
-                                        {rfp.requirements.map((req, i) => (
-                                            <tr key={i}>
-                                                <td>{req.item}</td>
-                                                <td>1,667</td>
-                                                <td>$3.08</td>
-                                                <td>$5,134.36</td>
-                                            </tr>
-                                        ))}
-                                        <tr className={styles.subtotalRow}>
-                                            <td colSpan={3}>Materials Subtotal</td>
-                                            <td>$15,400.00</td>
-                                        </tr>
-                                        <tr>
-                                            <td colSpan={3}>Testing Services</td>
-                                            <td>$2,800.00</td>
-                                        </tr>
-                                        <tr className={styles.totalRow}>
-                                            <td colSpan={3}><strong>Grand Total (excl. tax)</strong></td>
-                                            <td><strong>$18,200.00</strong></td>
-                                        </tr>
-                                    </>
+                                    <tr>
+                                        <td colSpan="4" style={{textAlign: 'center', padding: '2rem'}}>
+                                            No pricing data available yet. The RFP may still be processing.
+                                        </td>
+                                    </tr>
                                 )}
                             </tbody>
                         {proposalData && proposalData.assumptions && proposalData.assumptions.length > 0 && (

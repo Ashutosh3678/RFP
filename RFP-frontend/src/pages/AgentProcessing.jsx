@@ -28,6 +28,10 @@ const AgentProcessing = () => {
     });
     const [rfpId, setRfpId] = useState(null);
     const [checkComplete, setCheckComplete] = useState(false);
+    const [wsConnected, setWsConnected] = useState(false);
+    const [elapsedSeconds, setElapsedSeconds] = useState(0);
+    const [startTime] = useState(Date.now());
+    const [processingStarted, setProcessingStarted] = useState(false);
 
     const stages = [
         { id: 0, name: 'Sales Agent', icon: FileSearch, label: 'RFP Document Processing', color: '#0EA5E9', description: 'Extracting requirements and metadata' },
@@ -76,23 +80,97 @@ const AgentProcessing = () => {
     useEffect(() => {
         const systemInterval = setInterval(updateSystemMetrics, 2000);
         
+        // Timer for elapsed time
+        const timerInterval = setInterval(() => {
+            const elapsed = Math.floor((Date.now() - startTime) / 1000);
+            setElapsedSeconds(elapsed);
+        }, 1000);
+        
+        // WebSocket connection for real-time logs
+        let ws = null;
+        let reconnectTimeout = null;
+        
+        const connectWebSocket = () => {
+            try {
+                ws = new WebSocket('ws://localhost:8000/ws/logs');
+                
+                ws.onopen = () => {
+                    console.log('WebSocket connected');
+                    setWsConnected(true);
+                    addLog('Connected to real-time log stream', 'success', 'SUCCESS');
+                };
+                
+                ws.onmessage = (event) => {
+                    try {
+                        const logData = JSON.parse(event.data);
+                        addLog(logData.message, logData.type || 'info', logData.severity || 'INFO');
+                    } catch (e) {
+                        console.error('Error parsing log message:', e);
+                    }
+                };
+                
+                ws.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    setWsConnected(false);
+                };
+                
+                ws.onclose = () => {
+                    console.log('WebSocket disconnected');
+                    setWsConnected(false);
+                    
+                    // Attempt to reconnect after 3 seconds if not on results page
+                    if (!checkComplete) {
+                        reconnectTimeout = setTimeout(() => {
+                            addLog('Attempting to reconnect...', 'info', 'INFO');
+                            connectWebSocket();
+                        }, 3000);
+                    }
+                };
+            } catch (error) {
+                console.error('Failed to connect WebSocket:', error);
+                setWsConnected(false);
+            }
+        };
+        
+        // Connect WebSocket
+        connectWebSocket();
+        
         // Check for completion and fetch RFP data from backend
         const checkBackendCompletion = async () => {
             if (checkComplete) return;
             
+            // Only check status if we have an RFP ID to track
+            if (!rfpId) {
+                // Try to get RFP ID from the latest started processing
+                try {
+                    const dashResponse = await fetch('http://localhost:8000/api/rfp/dashboard');
+                    if (dashResponse.ok) {
+                        const dashData = await dashResponse.json();
+                        const rfps = dashData.rfps || [];
+                        if (rfps.length > 0) {
+                            // Get the most recent RFP that's in_progress or new
+                            const processingRfp = rfps.find(r => r.status === 'in_progress') || rfps[0];
+                            if (processingRfp && !processingStarted) {
+                                setRfpId(processingRfp.rfp_id);
+                                setProcessingStarted(true);
+                            }
+                        }
+                    }
+                } catch (err) {
+                    console.error('Error fetching RFP list:', err);
+                }
+                return;
+            }
+            
             try {
-                // Fetch all RFPs to find the latest one
-                const response = await fetch('http://localhost:8000/api/rfp/dashboard');
+                // Fetch the specific RFP being processed
+                const response = await fetch(`http://localhost:8000/api/rfp/${rfpId}`);
                 if (response.ok) {
-                    const data = await response.json();
-                    const rfps = data.rfps || [];
+                    const latestRfp = await response.json();
                     
-                    if (rfps.length > 0) {
-                        // Get the most recent RFP
-                        const latestRfp = rfps[0];
-                        setRfpId(latestRfp.rfp_id);
-                        
-                        // Update agent statuses based on backend data
+                    console.log('RFP Status:', latestRfp.status, '| Stage:', latestRfp.current_stage, '| ID:', rfpId);
+                    
+                    // Update agent statuses based on backend data
                         const salesStatus = latestRfp.sales_agent?.status === 'completed' ? 'completed' : 
                                           latestRfp.current_stage === 'sales' ? 'active' : 'queued';
                         const techStatus = latestRfp.technical_agent?.status === 'completed' ? 'completed' : 
@@ -117,34 +195,42 @@ const AgentProcessing = () => {
                             phase: pricingStatus === 'completed' ? 'Complete' : pricingStatus === 'active' ? 'Processing' : 'Pending'
                         });
                         
-                        // Check if ALL agents are completed AND proposal is generated
-                        const allAgentsComplete = 
-                            latestRfp.sales_agent?.status === 'completed' &&
-                            latestRfp.technical_agent?.status === 'completed' &&
-                            latestRfp.pricing_agent?.status === 'completed' &&
-                            (latestRfp.status === 'ready' || latestRfp.current_stage === 'completed');
+                        // Update active stage based on current stage
+                        if (pricingStatus === 'active' || pricingStatus === 'completed') {
+                            setActiveStage(2);
+                        } else if (techStatus === 'active' || techStatus === 'completed') {
+                            setActiveStage(1);
+                        } else if (salesStatus === 'active' || salesStatus === 'completed') {
+                            setActiveStage(0);
+                        }
                         
-                        // Also check if proposal text exists
-                        if (allAgentsComplete) {
-                            // Verify proposal is actually generated
-                            const proposalCheck = await fetch(`http://localhost:8000/api/rfp/${latestRfp.rfp_id}/proposal`);
-                            if (proposalCheck.ok) {
-                                const proposalData = await proposalCheck.json();
-                                // Only redirect if proposal text exists and is not placeholder
-                                if (proposalData.proposal_text && 
-                                    proposalData.proposal_text !== 'Proposal generation in progress...' &&
-                                    proposalData.proposal_text.length > 100) {
-                                    addLog('All agents completed successfully! Proposal ready!', 'success', 'SUCCESS');
-                                    setCheckComplete(true);
-                                    // Navigate to report page with RFP ID
-                                    setTimeout(() => {
-                                        navigate(`/report?rfp=${latestRfp.rfp_id}`);
-                                    }, 2000);
-                                } else {
-                                    addLog('Agents complete. Generating final proposal document...', 'info', 'INFO');
+                        // Check completion based on status
+                        if (latestRfp.status === 'ready' && latestRfp.current_stage === 'completed') {
+                            // All processing complete, check if we have proposal
+                            try {
+                                const proposalCheck = await fetch(`http://localhost:8000/api/rfp/${latestRfp.rfp_id}/proposal`);
+                                if (proposalCheck.ok) {
+                                    const proposalData = await proposalCheck.json();
+                                    // Check if proposal exists and is not placeholder
+                                    if (proposalData.proposal_text && 
+                                        proposalData.proposal_text.length > 100 &&
+                                        !proposalData.proposal_text.includes('in progress')) {
+                                        console.log('✅ Processing complete, redirecting to results...');
+                                        setCheckComplete(true);
+                                        // Navigate to report page with RFP ID
+                                        setTimeout(() => {
+                                            navigate(`/report?rfp=${latestRfp.rfp_id}`);
+                                        }, 1500);
+                                        return;
+                                    }
                                 }
+                            } catch (err) {
+                                console.error('Error checking proposal:', err);
                             }
-                        } else {
+                        }
+                        
+                        // Update stage-based logs if not complete
+                        if (!checkComplete) {
                             // Add logs based on current stage
                             const stage = latestRfp.current_stage;
                             if (stage === 'sales' || stage === 'sales_complete') {
@@ -154,8 +240,9 @@ const AgentProcessing = () => {
                             } else if (stage === 'pricing') {
                                 addLog('Pricing agent calculating costs...', 'info', 'INFO');
                             }
-                        }
                     }
+                } else {
+                    console.error('Failed to fetch RFP status');
                 }
             } catch (error) {
                 console.error('Error checking backend status:', error);
@@ -167,114 +254,21 @@ const AgentProcessing = () => {
         const completionInterval = setInterval(checkBackendCompletion, 2000);
         checkBackendCompletion(); // Check immediately
         
-        // Simulate the linear workflow
-        const runWorkflow = async () => {
-            const startTime = Date.now();
-            
-            // Stage 0: Document Analysis
-            updateAgentStats(0, { status: 'active', progress: 0, phase: 'Initializing' });
-            addLog('Document analysis module initialized', 'info', 'INFO');
-            addLog('Establishing connection to document source', 'info', 'INFO');
-            await new Promise(r => setTimeout(r, 800));
-            updateAgentStats(0, { progress: 20, phase: 'Parsing' });
-            
-            addLog('Document structure detected: PDF format', 'info', 'INFO');
-            addLog('Extracting metadata and requirements', 'info', 'INFO');
-            updateSystemMetrics();
-            await new Promise(r => setTimeout(r, 1200));
-            updateAgentStats(0, { progress: 50, phase: 'Analyzing' });
-            
-            addLog('RFP category: Telecommunications Infrastructure', 'success', 'SUCCESS');
-            addLog('Document title extracted: High-Speed Fiber Optic Network Expansion', 'success', 'SUCCESS');
-            addLog('Processing technical requirements section', 'info', 'INFO');
-            updateMetrics({ totalRequests: 1 });
-            await new Promise(r => setTimeout(r, 1000));
-            updateAgentStats(0, { progress: 80, phase: 'Validating' });
-            
-            addLog('Extracted 3 technical specifications', 'success', 'SUCCESS');
-            addLog('Document validation completed successfully', 'success', 'SUCCESS');
-            addLog('Requirements formatted for downstream processing', 'info', 'INFO');
-            await new Promise(r => setTimeout(r, 600));
-            updateAgentStats(0, { status: 'completed', progress: 100, tasksCompleted: 5, duration: ((Date.now() - startTime) / 1000).toFixed(1), phase: 'Complete' });
-            setActiveStage(1);
-
-            // Stage 1: Technical Matching
-            const techStart = Date.now();
-            updateAgentStats(1, { status: 'active', progress: 0, phase: 'Initializing' });
-            addLog('Technical matching engine initialized', 'info', 'INFO');
-            addLog('Received 3 specifications from document analysis', 'info', 'INFO');
-            await new Promise(r => setTimeout(r, 800));
-            updateAgentStats(1, { progress: 15, phase: 'Querying' });
-            
-            addLog('Connecting to product catalog database', 'info', 'INFO');
-            addLog('Executing product search query', 'info', 'INFO');
-            addLog('Running specification matching algorithm', 'info', 'INFO');
-            updateSystemMetrics();
-            await new Promise(r => setTimeout(r, 1500));
-            updateAgentStats(1, { progress: 40, phase: 'Matching' });
-            
-            addLog('Match found: SKU OEM-FIBER-SM-144 (98% confidence)', 'success', 'SUCCESS');
-            updateMetrics({ matchedProducts: 1, accuracy: 98 });
-            await new Promise(r => setTimeout(r, 800));
-            updateAgentStats(1, { progress: 65, phase: 'Matching' });
-            
-            addLog('Match found: SKU OEM-ARMORED-DIR (95% confidence)', 'success', 'SUCCESS');
-            addLog('Updating product match cache', 'info', 'INFO');
-            updateMetrics({ matchedProducts: 2 });
-            await new Promise(r => setTimeout(r, 800));
-            updateAgentStats(1, { progress: 85, phase: 'Finalizing' });
-            
-            addLog('Match found: SKU OEM-PATCH-LC-LC (96% confidence)', 'success', 'SUCCESS');
-            updateMetrics({ matchedProducts: 3 });
-            addLog('Database query completed: 15,247 products scanned', 'info', 'INFO');
-            await new Promise(r => setTimeout(r, 600));
-            updateAgentStats(1, { status: 'completed', progress: 100, tasksCompleted: 3, duration: ((Date.now() - techStart) / 1000).toFixed(1), phase: 'Complete' });
-            setActiveStage(2);
-
-            // Stage 2: Pricing Calculation
-            const pricingStart = Date.now();
-            updateAgentStats(2, { status: 'active', progress: 0, phase: 'Initializing' });
-            addLog('Pricing calculation module initialized', 'info', 'INFO');
-            addLog('Processing 3 product line items', 'info', 'INFO');
-            await new Promise(r => setTimeout(r, 600));
-            updateAgentStats(2, { progress: 20, phase: 'Calculating' });
-            
-            addLog('Computing unit costs for 5000 units', 'info', 'INFO');
-            addLog('Retrieving current pricing data', 'info', 'INFO');
-            updateSystemMetrics();
-            await new Promise(r => setTimeout(r, 1000));
-            updateAgentStats(2, { progress: 50, phase: 'Calculating' });
-            
-            addLog('Material cost calculated: $15,400.00', 'success', 'SUCCESS');
-            await new Promise(r => setTimeout(r, 700));
-            updateAgentStats(2, { progress: 70, phase: 'Validating' });
-            
-            addLog('Service cost: OTDR testing - $800.00', 'info', 'INFO');
-            addLog('Service cost: Insertion loss testing - $2,000.00', 'info', 'INFO');
-            addLog('Formatting proposal document', 'info', 'INFO');
-            await new Promise(r => setTimeout(r, 1000));
-            updateAgentStats(2, { progress: 90, phase: 'Finalizing' });
-            
-            addLog('Total proposal value: $18,200.00', 'success', 'SUCCESS');
-            addLog('Proposal document prepared for review', 'success', 'SUCCESS');
-            await new Promise(r => setTimeout(r, 600));
-            updateAgentStats(2, { status: 'completed', progress: 100, tasksCompleted: 8, duration: ((Date.now() - pricingStart) / 1000).toFixed(1), phase: 'Complete' });
-
-            // Complete
-            const totalTime = ((Date.now() - startTime) / 1000).toFixed(1);
-            addLog(`Processing completed in ${totalTime}s`, 'success', 'SUCCESS');
-            addLog('Preparing final proposal document', 'info', 'INFO');
-            updateMetrics({ processingSpeed: parseFloat(totalTime) });
-            await new Promise(r => setTimeout(r, 800));
-            updateAgentStats(2, { status: 'completed', progress: 100, tasksCompleted: 4, duration: ((Date.now() - pricingStart) / 1000).toFixed(1), phase: 'Complete' });
-            addLog('✅ All agents completed successfully', 'success', 'SUCCESS');
-        };
-
-        runWorkflow();
+        // No mock workflow - using real backend logs via WebSocket
+        // Agent status will be updated by checkBackendCompletion based on actual backend state
         
         return () => {
             clearInterval(systemInterval);
             clearInterval(completionInterval);
+            clearInterval(timerInterval);
+            
+            // Clean up WebSocket connection
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.close();
+            }
+            if (reconnectTimeout) {
+                clearTimeout(reconnectTimeout);
+            }
         };
     }, [navigate, checkComplete]);
 
@@ -285,6 +279,26 @@ const AgentProcessing = () => {
                 <div className={styles.headerContent}>
                     <h1 className={styles.title}>
                         RFP Processing Workflow
+                        {wsConnected && (
+                            <span style={{ 
+                                display: 'inline-flex', 
+                                alignItems: 'center', 
+                                gap: '4px', 
+                                marginLeft: '12px', 
+                                fontSize: '12px', 
+                                color: '#10b981',
+                                fontWeight: 'normal'
+                            }}>
+                                <span style={{
+                                    width: '6px',
+                                    height: '6px',
+                                    borderRadius: '50%',
+                                    backgroundColor: '#10b981',
+                                    animation: 'pulse 2s ease-in-out infinite'
+                                }}></span>
+                                Live
+                            </span>
+                        )}
                     </h1>
                     <p className={styles.subtitle}>High-Speed Fiber Optic Network Expansion • MetroCity Telecom</p>
                 </div>
@@ -292,7 +306,7 @@ const AgentProcessing = () => {
                     <div className={styles.headerStat}>
                         <Clock size={18} />
                         <div>
-                            <span className={styles.statValue}>{metrics.processingSpeed || '--'}s</span>
+                            <span className={styles.statValue}>{elapsedSeconds}s</span>
                             <span className={styles.statLabel}>Elapsed Time</span>
                         </div>
                     </div>

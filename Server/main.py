@@ -1,10 +1,47 @@
 from dotenv import load_dotenv
 import os
+import sys
 from agents.orchestrator import build_graph, print_report, save_report
 from tools.mock_data import setup_vector_db
 
 # Load environment variables
 load_dotenv()
+
+# Log broadcaster function
+_log_broadcast_callback = None
+
+def set_log_broadcaster(callback):
+    """Set the log broadcast callback for WebSocket streaming."""
+    global _log_broadcast_callback
+    _log_broadcast_callback = callback
+
+def log_message(message: str, log_type: str = "info", severity: str = "INFO"):
+    """
+    Log a message to console and broadcast to WebSocket clients.
+    
+    Args:
+        message: Log message text
+        log_type: Type of log (info, success, error, warning)
+        severity: Severity level (INFO, SUCCESS, ERROR, WARNING)
+    """
+    timestamp = __import__('datetime').datetime.now().strftime("%H:%M:%S")
+    print(f"[{timestamp}] {message}")
+    
+    # Broadcast to WebSocket if callback is set
+    if _log_broadcast_callback:
+        try:
+            import asyncio
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                asyncio.create_task(_log_broadcast_callback(message, log_type, severity))
+            else:
+                # If no loop is running, create one
+                try:
+                    asyncio.run(_log_broadcast_callback(message, log_type, severity))
+                except RuntimeError:
+                    pass
+        except Exception:
+            pass  # Fail silently if broadcasting fails
 
 def run_workflow(urls: list[str], rfp_id: str = None) -> dict:
     """
@@ -17,25 +54,26 @@ def run_workflow(urls: list[str], rfp_id: str = None) -> dict:
     Returns:
         Final state dictionary containing analysis results
     """
-    print("🚀 Initializing Agentic RFP Response System...")
+    log_message("🚀 Initializing Agentic RFP Response System...", "info", "INFO")
     
     # 1. Setup Vector DB
-    print("\n[1/4] Checking Vector Database...")
+    log_message("[1/4] Checking Vector Database...", "info", "INFO")
     setup_vector_db()
-    print("✓ Vector DB initialized with electrical cable products")
+    log_message("✓ Vector DB initialized with electrical cable products", "success", "SUCCESS")
     
     # 2. Build Agent Graph
-    print(f"\n[2/4] Building Agent Graph...")
+    log_message("[2/4] Building Agent Graph...", "info", "INFO")
     app = build_graph()
+    log_message("✓ Agent graph built successfully", "success", "SUCCESS")
     
     # 3. Run Workflow
-    print(f"\n[3/4] Running Workflow...")
-    print(f"   Processing {len(urls)} RFP source(s)...")
+    log_message("[3/4] Running Workflow...", "info", "INFO")
+    log_message(f"Processing {len(urls)} RFP source(s)...", "info", "INFO")
     initial_state = {"urls": urls}
     
     final_state = app.invoke(initial_state)
     
-    print("\n[4/4] Workflow Complete. Generating Report...")
+    log_message("[4/4] Workflow Complete. Generating Report...", "success", "SUCCESS")
     print_report(final_state)
     save_report(final_state, "final_proposal.md")
     
@@ -46,10 +84,11 @@ def run_workflow(urls: list[str], rfp_id: str = None) -> dict:
             from agents.orchestrator import generate_report_content
             proposal_text = generate_report_content(final_state)
             RFPStateManager.update_proposal_text(rfp_id, proposal_text)
-            print(f"✅ Proposal saved to database for RFP: {rfp_id}")
+            log_message(f"✅ Proposal saved to database for RFP: {rfp_id}", "success", "SUCCESS")
         except Exception as e:
-            print(f"⚠️  Warning: Could not save proposal to database: {e}")
+            log_message(f"⚠️  Warning: Could not save proposal to database: {e}", "warning", "WARNING")
     
+    log_message("✅ RFP Analysis Complete!", "success", "SUCCESS")
     return final_state
 
 def main():

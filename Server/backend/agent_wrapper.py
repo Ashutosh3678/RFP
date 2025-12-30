@@ -14,6 +14,14 @@ from typing import Any, Dict, Optional
 from backend.state_manager import RFPStateManager
 import uuid
 
+# Import log_message if available (for WebSocket broadcasting)
+try:
+    from main import log_message
+except ImportError:
+    # Fallback if not available
+    def log_message(msg, log_type="info", severity="INFO"):
+        print(msg)
+
 
 def get_or_generate_rfp_id(state: Dict[str, Any]) -> str:
     """
@@ -52,6 +60,9 @@ def wrap_sales_agent(original_agent):
         RFPStateManager.create_or_get_rfp(rfp_id, source_url)
         RFPStateManager.update_agent_start(rfp_id, "sales")
         
+        log_message("🔍 Sales Agent: Starting RFP analysis...", "info", "INFO")
+        log_message(f"📄 Analyzing RFP from: {source_url}", "info", "INFO")
+        
         try:
             # Call original agent
             result = original_agent(state)
@@ -59,6 +70,11 @@ def wrap_sales_agent(original_agent):
             # Extract results for state storage
             selected_rfp = result.get("selected_rfp", {})
             confidence = selected_rfp.get("confidence_score", 0.0)
+            
+            # Log results
+            rfp_title = selected_rfp.get("rfp_title", "Untitled")
+            log_message(f"✅ Sales Agent: RFP identified - {rfp_title}", "success", "SUCCESS")
+            log_message(f"📊 Confidence Score: {int(confidence * 100)}%", "info", "INFO")
             
             # Prepare agent result for storage
             agent_result = {
@@ -77,10 +93,12 @@ def wrap_sales_agent(original_agent):
                 rfp_id, "sales", agent_result, confidence
             )
             
+            log_message("✓ Sales Agent: Complete", "success", "SUCCESS")
             return result
         
         except Exception as e:
             error_msg = str(e)
+            log_message(f"❌ Sales Agent: Error - {error_msg}", "error", "ERROR")
             RFPStateManager.mark_error(rfp_id, error_msg, "sales_failed")
             raise
     
@@ -95,6 +113,8 @@ def wrap_tech_agent(original_agent):
     def wrapped_tech_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         rfp_id = get_or_generate_rfp_id(state)
         RFPStateManager.update_agent_start(rfp_id, "technical")
+        
+        log_message("🔧 Technical Agent: Starting specification matching...", "info", "INFO")
         
         try:
             # Call original agent
@@ -142,6 +162,7 @@ def wrap_tech_agent(original_agent):
         
         except Exception as e:
             error_msg = str(e)
+            log_message(f"❌ Technical Agent: Error - {error_msg}", "error", "ERROR")
             RFPStateManager.mark_error(rfp_id, error_msg, "technical_failed")
             raise
     
@@ -151,11 +172,13 @@ def wrap_tech_agent(original_agent):
 def wrap_pricing_agent(original_agent):
     """
     Wrap pricing agent to track state.
-    Captures: Line items, total quote, assumptions, confidence.
+    Captures: Line items, costs, confidence.
     """
     def wrapped_pricing_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         rfp_id = get_or_generate_rfp_id(state)
         RFPStateManager.update_agent_start(rfp_id, "pricing")
+        
+        log_message("💰 Pricing Agent: Calculating costs...", "info", "INFO")
         
         try:
             # Call original agent
@@ -183,10 +206,13 @@ def wrap_pricing_agent(original_agent):
                 final_proposal.get("confidence_score", 0.85)
             )
             
+            log_message("✓ Pricing Agent: Complete", "success", "SUCCESS")
+            log_message(f"💵 Total Cost: ${agent_result['total_estimated_quote']:,.2f}", "info", "INFO")
             return result
         
         except Exception as e:
             error_msg = str(e)
+            log_message(f"❌ Pricing Agent: Error - {error_msg}", "error", "ERROR")
             RFPStateManager.update_agent_complete(
                 rfp_id, "pricing", 
                 {"status": "failed", "error": error_msg},
